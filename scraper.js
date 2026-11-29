@@ -24,7 +24,7 @@ const { chromium } = require('playwright');
             '[class*="dish"], [class*="item"], [class*="menu-item"]'
           );
 
-          const resolveImageUrl = (cardEl) => {
+          const extractItemImageUrl = (cardEl, baseOrigin = '') => {
             if (!cardEl) return null;
             const imgEl = cardEl.querySelector('img');
             if (!imgEl) return null;
@@ -44,8 +44,8 @@ const { chromium } = require('playwright');
             if (trimmed.startsWith('//')) {
               return `https:${trimmed}`;
             }
-            if (pageOrigin && trimmed.startsWith('/')) {
-              return `${pageOrigin}${trimmed}`;
+            if (baseOrigin && trimmed.startsWith('/')) {
+              return `${baseOrigin}${trimmed}`;
             }
             return null;
           };
@@ -72,7 +72,7 @@ const { chromium } = require('playwright');
               results.push({
                 name,
                 price,
-                image: resolveImageUrl(card),
+                image: extractItemImageUrl(card, 'https://www.elmenus.com'),
                 index,
               });
             }
