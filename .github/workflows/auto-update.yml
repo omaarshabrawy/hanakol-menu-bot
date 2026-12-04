@@ -2,12 +2,17 @@ name: Auto Update Menu Prices
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '17 */2 * * *' # بيصحى كل ساعتين، ويشتغل فعلاً لو عدّى 5.5 ساعة على آخر تحديث
   workflow_dispatch:
+
+concurrency:
+  group: auto-update-menu
+  cancel-in-progress: false
 
 jobs:
   scrape:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -16,18 +21,45 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
+
+      - name: Is update due?
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          let due = true;
+          try {
+            const u = JSON.parse(fs.readFileSync('menu.json', 'utf8')).updatedAt;
+            const hours = (Date.now() - Date.parse(u)) / 36e5;
+            console.log('hours since last update:', hours.toFixed(1));
+            if (hours < 5.5) due = false;
+          } catch (e) {
+            console.log('no valid menu.json, updating');
+          }
+          if (process.env.EVENT === 'workflow_dispatch') due = true;
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `due=${due}\n`);
+          EOF
 
       - name: Install Playwright
+        if: steps.gate.outputs.due == 'true'
         run: |
           npm init -y
           npm install playwright
           npx playwright install chromium
 
+      - name: Check filter
+        if: steps.gate.outputs.due == 'true'
+        run: node test-filters.js
+
       - name: Run Price Scraper
+        if: steps.gate.outputs.due == 'true'
         run: node scraper.js
 
       - name: Save Updated Prices
+        if: steps.gate.outputs.due == 'true'
         run: |
           git config user.name "Menu Price Bot"
           git config user.email "bot@users.noreply.github.com"
