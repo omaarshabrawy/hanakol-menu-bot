@@ -1,5 +1,6 @@
 const fs = require('fs');
 const { chromium } = require('playwright');
+const { isExcludedName } = require('./filters');
 
 (async () => {
   const restaurants = JSON.parse(fs.readFileSync('restaurants.json', 'utf8'));
@@ -16,79 +17,53 @@ const { chromium } = require('playwright');
       await page.goto(rest.url, { waitUntil: 'networkidle', timeout: 60000 });
       await page.waitForTimeout(3000);
 
-      const scrapedItems = await page.evaluate(
-        ({ excludeList, pageOrigin }) => {
-          const results = [];
-          // البحث عن كروت الأصناف في الصفحة
-          const dishCards = document.querySelectorAll(
-            '[class*="dish"], [class*="item"], [class*="menu-item"]'
-          );
+      const scrapedItems = await page.evaluate(() => {
+        const results = [];
+        // البحث عن كروت الأصناف في الصفحة
+        const dishCards = document.querySelectorAll('[class*="dish"], [class*="item"], [class*="menu-item"]');
 
-          const extractItemImageUrl = (cardEl, baseOrigin = '') => {
-            if (!cardEl) return null;
-            const imgEl = cardEl.querySelector('img');
-            if (!imgEl) return null;
+        dishCards.forEach((card, index) => {
+          const text = card.innerText || '';
+          const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+          if (lines.length < 2) return;
 
-            const rawSrc =
-              imgEl.getAttribute('data-src') ||
-              imgEl.getAttribute('data-lazy-src') ||
-              imgEl.getAttribute('src') ||
-              '';
+          const name = lines[0];
+          // استخراج السعر (أول رقم جنبه جنيه أو EGP)
+          const priceMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:جنيه|ج\.م|EGP)/i);
+          if (!priceMatch) return;
 
-            const trimmed = String(rawSrc || '').trim();
-            if (!trimmed || trimmed.startsWith('data:image')) return null;
+          const price = Math.round(parseFloat(priceMatch[1]));
+          if (price >= 20 && price <= 1500) {
+            results.push({
+              name,
+              price,
+              index,
+            });
+          }
+        });
 
-            if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
-              return trimmed;
-            }
-            if (trimmed.startsWith('//')) {
-              return `https:${trimmed}`;
-            }
-            if (baseOrigin && trimmed.startsWith('/')) {
-              return `${baseOrigin}${trimmed}`;
-            }
-            return null;
-          };
+        return results;
+      });
 
-          dishCards.forEach((card, index) => {
-            const text = card.innerText || '';
-            const lines = text
-              .split('\n')
-              .map((l) => l.trim())
-              .filter(Boolean);
-            if (lines.length < 2) return;
-
-            const name = lines[0];
-            // استبعاد المقبلات والمشروبات والحلويات
-            const isExcluded = excludeList.some((badWord) => name.includes(badWord));
-            if (isExcluded) return;
-
-            // استخراج السعر (أول رقم جنبه جنيه أو EGP)
-            const priceMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:جنيه|ج\.م|EGP)/i);
-            if (!priceMatch) return;
-
-            const price = Math.round(parseFloat(priceMatch[1]));
-            if (price >= 20 && price <= 1500) {
-              results.push({
-                name,
-                price,
-                image: extractItemImageUrl(card, 'https://www.elmenus.com'),
-                index,
-              });
-            }
-          });
-
-          return results;
-        },
-        {
-          excludeList: rest.excludeCategories || [],
-          pageOrigin: new URL(rest.url).origin,
+      // الاستبعاد هنا في Node (مش جوه الصفحة)، بمطابقة الكلمة الكاملة، ومع تقرير بالأسباب
+      const keptItems = [];
+      const removedByReason = {};
+      for (const item of scrapedItems) {
+        const verdict = isExcludedName(item.name, rest.excludeCategories || []);
+        if (verdict.excluded) {
+          removedByReason[verdict.reason] = (removedByReason[verdict.reason] || 0) + 1;
+        } else {
+          keptItems.push(item);
         }
+      }
+      console.log(
+        `${rest.restaurantName}: سحبت ${scrapedItems.length} | استبعدت ${scrapedItems.length - keptItems.length} | فضل ${keptItems.length}`,
+        removedByReason
       );
 
       // إزالة التكرار وترتيب الأصناف
       const uniqueMap = new Map();
-      for (const item of scrapedItems) {
+      for (const item of keptItems) {
         if (!uniqueMap.has(item.name)) {
           uniqueMap.set(item.name, item);
         }
@@ -99,7 +74,6 @@ const { chromium } = require('playwright');
           id: `${rest.id}-${idx + 1}`,
           name: item.name,
           place: rest.place,
-          image: item.image || null,
           price: item.price,
           pricesList: [{ label: item.name, price: item.price }],
         });
